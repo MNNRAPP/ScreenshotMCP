@@ -25,7 +25,6 @@ export class ScreenshotCapture {
           '--disable-accelerated-2d-canvas',
           '--no-first-run',
           '--no-zygote',
-          '--single-process',
           '--disable-gpu'
         ]
       });
@@ -40,6 +39,19 @@ export class ScreenshotCapture {
     }
   }
 
+  // Each capture gets its own browser context so cookies, storage, caches and
+  // HTTP auth from one call can never be sent by a later call.
+  async withIsolatedPage(fn) {
+    await this.initialize();
+    const context = await this.browser.createBrowserContext();
+    try {
+      const page = await context.newPage();
+      return await fn(page);
+    } finally {
+      await context.close();
+    }
+  }
+
   async captureScreenshot(url, options = {}) {
     if (this.activeScreenshots >= this.options.maxConcurrent) {
       throw createError('Too many concurrent screenshot requests', 'RATE_LIMIT_EXCEEDED');
@@ -49,11 +61,8 @@ export class ScreenshotCapture {
 
     try {
       const validatedUrl = validateUrl(url);
-      await this.initialize();
 
-      const page = await this.browser.newPage();
-      
-      try {
+      return await this.withIsolatedPage(async (page) => {
         // Configure viewport
         await this.configureViewport(page, options.viewport);
         
@@ -135,10 +144,7 @@ export class ScreenshotCapture {
             imageHeight: metadata.height
           }
         };
-
-      } finally {
-        await page.close();
-      }
+      });
 
     } catch (error) {
       throw createError(
@@ -235,10 +241,7 @@ export class ScreenshotCapture {
       throw createError('Invalid selector provided', 'INVALID_SELECTOR');
     }
 
-    await this.initialize();
-    const page = await this.browser.newPage();
-
-    try {
+    return this.withIsolatedPage(async (page) => {
       await this.configureViewport(page, options.viewport);
       await page.goto(validatedUrl, { waitUntil: 'networkidle2' });
 
@@ -299,9 +302,6 @@ export class ScreenshotCapture {
           imageHeight: metadata.height
         }
       };
-
-    } finally {
-      await page.close();
-    }
+    });
   }
 }
