@@ -1,3 +1,5 @@
+import { isBlockedHostname } from './network-guard.js';
+
 export const DEVICE_PRESETS = {
   mobile: {
     width: 375,
@@ -30,6 +32,9 @@ export function validateUrl(url) {
     const parsed = new URL(url);
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       throw new Error('Only HTTP and HTTPS URLs are supported');
+    }
+    if (isBlockedHostname(parsed.hostname)) {
+      throw new Error('Local, private and link-local addresses are not allowed');
     }
     return parsed.href;
   } catch (error) {
