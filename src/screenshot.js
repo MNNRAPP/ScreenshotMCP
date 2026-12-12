@@ -2,6 +2,27 @@ import puppeteer from 'puppeteer';
 import sharp from 'sharp';
 import { DEVICE_PRESETS, validateUrl, validateViewport, sanitizeSelector, createError } from './utils.js';
 
+const DEFAULT_WAIT_TIMEOUT = 10000;
+const DEFAULT_IDLE_TIME = 2000;
+
+function toWaitMs(value, label, maximum, { allowZero = true } = {}) {
+  const ms = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(ms) || ms < 0 || (!allowZero && ms === 0)) {
+    throw createError(
+      `${label} must be a ${allowZero ? 'non-negative' : 'positive'} number of milliseconds`,
+      'INVALID_WAIT_DURATION'
+    );
+  }
+  if (ms > maximum) {
+    throw createError(
+      `${label} of ${ms}ms exceeds the maximum of ${maximum}ms`,
+      'WAIT_TOO_LONG',
+      { maximum }
+    );
+  }
+  return ms;
+}
+
 export class ScreenshotCapture {
   constructor(options = {}) {
     this.options = {
@@ -41,6 +62,8 @@ export class ScreenshotCapture {
   }
 
   async captureScreenshot(url, options = {}) {
+    const waits = this.resolveWaits(options);
+
     if (this.activeScreenshots >= this.options.maxConcurrent) {
       throw createError('Too many concurrent screenshot requests', 'RATE_LIMIT_EXCEEDED');
     }
@@ -68,8 +91,8 @@ export class ScreenshotCapture {
         });
 
         // Wait for specific conditions if provided
-        if (options.waitFor) {
-          await this.waitForCondition(page, options.waitFor);
+        if (waits.waitFor) {
+          await this.waitForCondition(page, waits.waitFor);
         }
 
         // Standard delay after networkidle2 for better stability
@@ -79,8 +102,8 @@ export class ScreenshotCapture {
         }
 
         // Additional delay if specified
-        if (options.delay) {
-          await new Promise(resolve => setTimeout(resolve, options.delay));
+        if (waits.delay > 0) {
+          await new Promise(resolve => setTimeout(resolve, waits.delay));
         }
 
         // Capture screenshot with dimension validation
@@ -176,8 +199,52 @@ export class ScreenshotCapture {
     }
   }
 
+  // Every caller-supplied wait is bounded by the browser timeout, so a request
+  // cannot hold a page and a concurrency slot longer than the server allows.
+  resolveWaits(options = {}) {
+    const maximum = this.options.timeout;
+    const delay = options.delay == null ? 0 : toWaitMs(options.delay, 'delay', maximum);
+
+    if (!options.waitFor) {
+      return { delay, waitFor: null };
+    }
+
+    const { type, value, timeout, idleTime } = options.waitFor;
+    const defaultTimeout = Math.min(DEFAULT_WAIT_TIMEOUT, maximum);
+    const waitFor = { type, value };
+
+    switch (type) {
+      case 'selector':
+      case 'function':
+        // Puppeteer treats a timeout of 0 as "wait forever".
+        waitFor.timeout = timeout == null
+          ? defaultTimeout
+          : toWaitMs(timeout, 'waitFor.timeout', maximum, { allowZero: false });
+        break;
+
+      case 'timeout':
+        waitFor.duration = toWaitMs(parseInt(value), 'waitFor.value', maximum);
+        break;
+
+      case 'networkidle': {
+        waitFor.timeout = timeout == null
+          ? defaultTimeout
+          : toWaitMs(timeout, 'waitFor.timeout', maximum);
+        const idle = parseInt(value) ||
+          (idleTime == null ? Math.min(DEFAULT_IDLE_TIME, maximum) : idleTime);
+        waitFor.idleTime = toWaitMs(idle, 'network idle time', maximum);
+        break;
+      }
+
+      default:
+        throw createError(`Unknown wait condition type: ${type}`, 'INVALID_WAIT_CONDITION');
+    }
+
+    return { delay, waitFor };
+  }
+
   async waitForCondition(page, waitFor) {
-    const { type, value, timeout = 10000, idleTime = 2000 } = waitFor;
+    const { type, value, timeout, duration, idleTime } = waitFor;
 
     switch (type) {
       case 'selector':
@@ -193,12 +260,11 @@ export class ScreenshotCapture {
         break;
 
       case 'timeout':
-        await new Promise(resolve => setTimeout(resolve, parseInt(value)));
+        await new Promise(resolve => setTimeout(resolve, duration));
         break;
 
       case 'networkidle':
-        // Smarter network idle with longer idle times
-        const idleTimeMs = parseInt(value) || idleTime;
+        const idleTimeMs = idleTime;
         // Wait for network to be idle for the specified duration
         let lastRequestTime = Date.now();
         const checkInterval = 100;
