@@ -37,15 +37,33 @@ export function validateUrl(url) {
   }
 }
 
+export const MAX_IMAGE_DIMENSION = 8000;
+export const MIN_DEVICE_SCALE = 0.1;
+export const MAX_DEVICE_SCALE = 3;
+
+function isInRange(value, min, max) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
 export function validateViewport(viewport) {
   const errors = [];
-  
-  if (viewport.width && (viewport.width < 100 || viewport.width > 5000)) {
+  const width = viewport.width ?? 1920;
+  const height = viewport.height ?? 1080;
+  const deviceScaleFactor = viewport.deviceScaleFactor ?? 1;
+
+  if (!isInRange(width, 100, 5000)) {
     errors.push('Width must be between 100 and 5000 pixels');
   }
   
-  if (viewport.height && (viewport.height < 100 || viewport.height > 5000)) {
+  if (!isInRange(height, 100, 5000)) {
     errors.push('Height must be between 100 and 5000 pixels');
+  }
+
+  if (!isInRange(deviceScaleFactor, MIN_DEVICE_SCALE, MAX_DEVICE_SCALE)) {
+    errors.push(`Device scale factor must be between ${MIN_DEVICE_SCALE} and ${MAX_DEVICE_SCALE}`);
+  } else if (errors.length === 0 &&
+      (width * deviceScaleFactor > MAX_IMAGE_DIMENSION || height * deviceScaleFactor > MAX_IMAGE_DIMENSION)) {
+    errors.push(`Viewport size times device scale factor must not exceed ${MAX_IMAGE_DIMENSION} pixels`);
   }
   
   if (errors.length > 0) {

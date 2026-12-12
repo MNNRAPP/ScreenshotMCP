@@ -1,6 +1,13 @@
 import puppeteer from 'puppeteer';
 import sharp from 'sharp';
-import { DEVICE_PRESETS, validateUrl, validateViewport, sanitizeSelector, createError } from './utils.js';
+import { DEVICE_PRESETS, MAX_IMAGE_DIMENSION, validateUrl, validateViewport, sanitizeSelector, createError } from './utils.js';
+
+// Largest clip edge, in CSS pixels, whose rendered image stays within
+// MAX_IMAGE_DIMENSION. Puppeteer can round a fractional clip up by one pixel.
+function maxClipEdge(page) {
+  const deviceScaleFactor = page.viewport()?.deviceScaleFactor || 1;
+  return Math.floor(MAX_IMAGE_DIMENSION / deviceScaleFactor) - 1;
+}
 
 export class ScreenshotCapture {
   constructor(options = {}) {
@@ -83,41 +90,35 @@ export class ScreenshotCapture {
           await new Promise(resolve => setTimeout(resolve, options.delay));
         }
 
-        // Capture screenshot with dimension validation
+        // The clip is fixed before capture so the browser never renders an
+        // image above the budget, even if the page grows during capture.
+        const maxEdge = maxClipEdge(page);
+        const documentSize = await page.evaluate(() => ({
+          width: document.documentElement.scrollWidth,
+          height: document.documentElement.scrollHeight
+        }));
         const screenshotOptions = {
           type: 'png',
-          fullPage: true,
           encoding: 'base64',
-          ...options.screenshotOptions
+          ...options.screenshotOptions,
+          fullPage: false,
+          captureBeyondViewport: true,
+          clip: {
+            x: 0,
+            y: 0,
+            width: Math.max(1, Math.min(documentSize.width, maxEdge)),
+            height: Math.max(1, Math.min(documentSize.height, maxEdge))
+          }
         };
 
-        // * Take the screenshot
         const screenshotBase64 = await page.screenshot(screenshotOptions);
 
-        // * Decode base64 to buffer for sharp processing
-        let screenshotBuffer = Buffer.from(screenshotBase64, 'base64');
+        const screenshotBuffer = Buffer.from(screenshotBase64, 'base64');
         let metadata;
         try {
           metadata = await sharp(screenshotBuffer).metadata();
         } catch (err) {
           throw createError('Failed to read screenshot metadata', 'IMAGE_METADATA_ERROR', { originalError: err.message });
-        }
-
-        // * Check if resizing is needed
-        const maxDimension = 8000;
-        if (metadata.width > maxDimension || metadata.height > maxDimension) {
-          // * Calculate scale factor to fit within 8000x8000
-          const scale = Math.min(maxDimension / metadata.width, maxDimension / metadata.height);
-          const newWidth = Math.floor(metadata.width * scale);
-          const newHeight = Math.floor(metadata.height * scale);
-          try {
-            screenshotBuffer = await sharp(screenshotBuffer)
-              .resize({ width: newWidth, height: newHeight })
-              .png()
-              .toBuffer();
-          } catch (err) {
-            throw createError('Failed to resize screenshot image', 'IMAGE_RESIZE_ERROR', { originalError: err.message });
-          }
         }
 
         // * Encode back to base64
@@ -253,36 +254,32 @@ export class ScreenshotCapture {
         throw createError(`Element not found: ${validatedSelector}`, 'ELEMENT_NOT_FOUND');
       }
 
-      // * Take the element screenshot
+      const box = await element.boundingBox();
+      if (!box || box.width === 0 || box.height === 0) {
+        throw createError(`Element is not visible: ${validatedSelector}`, 'ELEMENT_NOT_VISIBLE');
+      }
+
+      // A clip with fixed width and height keeps the rendered image within the
+      // budget even if the element grows during capture.
+      const maxEdge = maxClipEdge(page);
       const screenshotBase64 = await element.screenshot({
         type: 'png',
-        encoding: 'base64'
+        encoding: 'base64',
+        captureBeyondViewport: true,
+        clip: {
+          x: 0,
+          y: 0,
+          width: Math.min(box.width, maxEdge),
+          height: Math.min(box.height, maxEdge)
+        }
       });
 
-      // * Decode base64 to buffer for sharp processing
-      let screenshotBuffer = Buffer.from(screenshotBase64, 'base64');
+      const screenshotBuffer = Buffer.from(screenshotBase64, 'base64');
       let metadata;
       try {
         metadata = await sharp(screenshotBuffer).metadata();
       } catch (err) {
         throw createError('Failed to read element screenshot metadata', 'IMAGE_METADATA_ERROR', { originalError: err.message });
-      }
-
-      // * Check if resizing is needed
-      const maxDimension = 8000;
-      if (metadata.width > maxDimension || metadata.height > maxDimension) {
-        // * Calculate scale factor to fit within 8000x8000
-        const scale = Math.min(maxDimension / metadata.width, maxDimension / metadata.height);
-        const newWidth = Math.floor(metadata.width * scale);
-        const newHeight = Math.floor(metadata.height * scale);
-        try {
-          screenshotBuffer = await sharp(screenshotBuffer)
-            .resize({ width: newWidth, height: newHeight })
-            .png()
-            .toBuffer();
-        } catch (err) {
-          throw createError('Failed to resize element screenshot image', 'IMAGE_RESIZE_ERROR', { originalError: err.message });
-        }
       }
 
       // * Encode back to base64
