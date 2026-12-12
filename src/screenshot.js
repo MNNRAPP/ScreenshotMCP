@@ -1,6 +1,7 @@
 import puppeteer from 'puppeteer';
 import sharp from 'sharp';
 import { DEVICE_PRESETS, validateUrl, validateViewport, sanitizeSelector, createError } from './utils.js';
+import { startEgressProxy, BLOCKED_HEADER } from './network-guard.js';
 
 export class ScreenshotCapture {
   constructor(options = {}) {
@@ -16,9 +17,15 @@ export class ScreenshotCapture {
 
   async initialize() {
     if (!this.browser) {
+      this.proxy = await startEgressProxy();
       this.browser = await puppeteer.launch({
         headless: this.options.headless,
         args: [
+          `--proxy-server=${this.proxy.url}`,
+          // Without this Chromium sends loopback hosts directly, bypassing the proxy.
+          '--proxy-bypass-list=<-loopback>',
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--webrtc-ip-handling-policy=disable_non_proxied_udp',
           '--no-sandbox',
           '--disable-setuid-sandbox',
           '--disable-dev-shm-usage',
@@ -38,6 +45,18 @@ export class ScreenshotCapture {
       await this.browser.close();
       this.browser = null;
     }
+    if (this.proxy) {
+      await this.proxy.close();
+      this.proxy = null;
+    }
+  }
+
+  async navigate(page, url, options) {
+    const response = await page.goto(url, options);
+    if (response && response.headers()[BLOCKED_HEADER]) {
+      throw createError('Navigation to a local, private or link-local address was blocked', 'BLOCKED_ADDRESS', { url: response.url() });
+    }
+    return response;
   }
 
   async captureScreenshot(url, options = {}) {
@@ -62,7 +81,7 @@ export class ScreenshotCapture {
         page.setDefaultNavigationTimeout(this.options.timeout);
 
         // Navigate to URL
-        await page.goto(validatedUrl, {
+        await this.navigate(page, validatedUrl, {
           waitUntil: options.waitUntil || 'networkidle2',
           timeout: this.options.timeout
         });
@@ -240,7 +259,7 @@ export class ScreenshotCapture {
 
     try {
       await this.configureViewport(page, options.viewport);
-      await page.goto(validatedUrl, { waitUntil: 'networkidle2' });
+      await this.navigate(page, validatedUrl, { waitUntil: 'networkidle2' });
 
       // Standard delay after networkidle2 for better stability
       const standardDelay = options.standardDelay !== false ? 2500 : 0;
