@@ -16,7 +16,10 @@ export class ScreenshotCapture {
 
   async initialize() {
     if (!this.browser) {
+      // A pipe keeps the DevTools channel private to this process; a TCP
+      // debugging port would let any local account drive the browser.
       this.browser = await puppeteer.launch({
+        pipe: true,
         headless: this.options.headless,
         args: [
           '--no-sandbox',
